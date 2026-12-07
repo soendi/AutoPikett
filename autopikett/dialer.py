@@ -24,7 +24,9 @@ from autopikett.core import (
 __all__ = [
     "CallState",
     "DialError",
+    "describe_window",
     "dial_number",
+    "dump_window_elements",
     "element_summary",
     "find_active_call",
     "inspect_call_state",
@@ -60,6 +62,9 @@ CALL_POLL_INTERVAL_S = 5.0
 
 # So viele Elemente landen im Diagnose-Log (einmal pro Programmlauf).
 ELEMENT_DUMP_LIMIT = 60
+
+# Beim Dump auf Wunsch (Systray) soll nichts fehlen - auch mitten im Gespräch.
+MANUAL_DUMP_LIMIT = 400
 
 # Die Elementliste wird einmal pro Programmlauf protokolliert, damit das Log
 # nicht bei jedem Anruf wächst - aber beim ersten Mal vollständig da ist.
@@ -182,6 +187,71 @@ def find_active_call(window) -> str | None:
     return state.indicator if state.active else None
 
 
+def _find_window(window_title: str = WINDOW_TITLE):
+    """Das Swisscom-Fenster holen (pywinauto wird erst hier importiert)."""
+    from pywinauto import Desktop
+
+    window = Desktop(backend="uia").window(title_re=f".*{re.escape(window_title)}.*")
+    if not window.exists(timeout=2):
+        raise DialError(f'Fenster "{window_title}" nicht gefunden.')
+    return window
+
+
+def describe_window(
+    window,
+    *,
+    title: str = WINDOW_TITLE,
+    limit: int = MANUAL_DUMP_LIMIT,
+    log: logging.Logger = logger,
+) -> list[str]:
+    """Gesprächszustand und alle Fenster-Elemente ins Log schreiben.
+
+    Anders als beim ersten Wählen wird hier nichts ausgelassen und nichts
+    gedrosselt: Der Dump lässt sich jederzeit auslösen, auch während ein
+    Telefonat läuft, damit sich ``CALL_ACTIVE_PATTERNS`` nachtragen lässt.
+
+    Returns:
+        Die protokollierten Zeilen (leer, wenn das Fenster nicht lesbar war).
+    """
+    state = inspect_call_state(window)
+    log.info("Diagnose auf Wunsch: Fenster-Elemente von %r", title)
+    if state.error:
+        log.info("  Gesprächsprüfung nicht möglich: %s", state.error)
+    elif state.active:
+        log.info(
+            "  Laufendes Telefonat erkannt (%s) - diese Elemente zeigen es an:",
+            state.indicator,
+        )
+    else:
+        log.info(
+            "  Kein laufendes Telefonat erkannt (%d Elemente geprüft):",
+            state.elements,
+        )
+
+    lines = element_summary(window, limit=limit)
+    for line in lines:
+        log.info("  %s", line)
+    return lines
+
+
+def dump_window_elements(
+    window_title: str = WINDOW_TITLE,
+    *,
+    log: logging.Logger = logger,
+) -> list[str]:
+    """Fenster-Elemente jetzt ins Log schreiben (z.B. aus dem Systray).
+
+    Returns:
+        Die protokollierten Zeilen; leer, wenn das Fenster nicht gefunden wurde.
+    """
+    try:
+        window = _find_window(window_title)
+    except Exception as error:  # noqa: BLE001 - Diagnose darf nie stören
+        log.error("Fenster-Elemente nicht lesbar: %s", error)
+        return []
+    return describe_window(window, title=window_title, log=log)
+
+
 def _log_idle(window, state: CallState, log: logging.Logger) -> None:
     """Beim ersten ruhigen Wählen die Fenster-Elemente ins Log schreiben."""
     global _element_dump_done
@@ -263,16 +333,12 @@ def dial_number(number: str, window_title: str = WINDOW_TITLE) -> str:
 
     Läuft bereits ein Telefonat, wird zuerst dessen Ende abgewartet.
     """
-    # pywinauto gibt es nur unter Windows; Import erst beim Wählen.
-    from pywinauto import Desktop
-
     dialed_number = to_dial_number(number)
     if not dialed_number:
         raise DialError(f"Keine gültige Nummer: {number!r}")
 
-    window = Desktop(backend="uia").window(title_re=f".*{re.escape(window_title)}.*")
-    if not window.exists(timeout=2):
-        raise DialError(f'Fenster "{window_title}" nicht gefunden.')
+    # pywinauto gibt es nur unter Windows; Import erst beim Wählen.
+    window = _find_window(window_title)
 
     # Ein laufendes Gespräch nicht unterbrechen. Die Prüfung darf das Wählen
     # auf keinen Fall verhindern.

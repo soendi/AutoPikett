@@ -779,6 +779,10 @@ class AutoPikettApp:
                 "Pikett jetzt ausschalten", lambda *_: self._post("manual", ACTION_OFF)
             ),
             pystray.MenuItem(
+                "Fenster-Elemente ins Log schreiben",
+                lambda *_: self._post("dump_elements", None),
+            ),
+            pystray.MenuItem(
                 "Auf Updates prüfen", lambda *_: self._post("update_check", None)
             ),
             pystray.MenuItem("Beenden", lambda *_: self._post("quit", None)),
@@ -791,6 +795,37 @@ class AutoPikettApp:
             menu,
         )
         threading.Thread(target=self._tray.run, daemon=True).start()
+
+    def _dump_elements(self) -> None:
+        """Fenster-Elemente auf Wunsch ins Log schreiben (Systray-Menü)."""
+        self._post("status", "Fenster-Elemente werden ins Log geschrieben …")
+        log_path = core.user_data_dir() / "logs" / "autopikett.log"
+
+        try:
+            self._ensure_telephony()
+            lines = dialer.dump_window_elements(log=logger)
+        except Exception as error:  # noqa: BLE001 - Diagnose darf die App nicht stoppen
+            logger.exception("Fenster-Elemente konnten nicht protokolliert werden")
+            self._post(
+                "error", f"Fenster-Elemente nicht lesbar:\n{error}\n\nLog: {log_path}"
+            )
+            self._post("status", "Fenster-Elemente nicht lesbar - siehe Log.")
+            return
+
+        if lines:
+            logger.info("Fenster-Elemente auf Wunsch protokolliert: %d Zeilen.", len(lines))
+            self._post(
+                "info",
+                f"{len(lines)} Fenster-Elemente ins Log geschrieben.\n\n{log_path}",
+            )
+            self._post("status", "Fenster-Elemente im Log festgehalten.")
+        else:
+            self._post(
+                "error",
+                "Fenster-Elemente nicht lesbar - der Grund steht im Log:\n"
+                f"{log_path}",
+            )
+            self._post("status", "Fenster-Elemente nicht lesbar - siehe Log.")
 
     def _refresh_tray(self, pikett_on: bool) -> None:
         if self._tray is None:
@@ -879,6 +914,8 @@ class AutoPikettApp:
             ).start()
         elif kind == "holidays":
             self._show_holidays(payload)
+        elif kind == "dump_elements":
+            threading.Thread(target=self._dump_elements, daemon=True).start()
         elif kind == "update_check":
             self._start_update_check(manual=True)
         elif kind == "ask_update":

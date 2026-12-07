@@ -391,6 +391,51 @@ def test_first_idle_dial_logs_the_window_elements(caplog, monkeypatch) -> None:
     assert "AutomationId=" not in caplog.text
 
 
+def test_describe_window_logs_the_elements_during_a_call(caplog, monkeypatch) -> None:
+    # Auch wenn der Dump beim ersten Wählen schon gelaufen ist.
+    monkeypatch.setattr(dialer, "_element_dump_done", True)
+    window = _FakeWindow(
+        [
+            _FakeElement("DialNumberTextBox"),
+            _FakeElement("HangUpButton", "Auflegen"),
+        ]
+    )
+
+    with caplog.at_level(logging.INFO, logger="autopikett.dialer"):
+        lines = dialer.describe_window(window)
+
+    assert lines == [
+        "AutomationId='DialNumberTextBox' Name=''",
+        "AutomationId='HangUpButton' Name='Auflegen'",
+    ]
+    assert "Laufendes Telefonat erkannt" in caplog.text
+    assert "HangUpButton" in caplog.text
+
+
+def test_describe_window_keeps_the_full_list(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(dialer, "ELEMENT_DUMP_LIMIT", 1)
+    window = _FakeWindow([_FakeElement(f"Element{i}") for i in range(3)])
+
+    with caplog.at_level(logging.INFO, logger="autopikett.dialer"):
+        lines = dialer.describe_window(window)
+
+    assert len(lines) == 3
+    assert lines[-1] == "AutomationId='Element2' Name=''"
+
+
+def test_dump_window_elements_reports_a_missing_window(caplog, monkeypatch) -> None:
+    def find(window_title: str = ""):
+        raise dialer.DialError("Fenster nicht gefunden")
+
+    monkeypatch.setattr(dialer, "_find_window", find)
+
+    with caplog.at_level(logging.INFO, logger="autopikett.dialer"):
+        lines = dialer.dump_window_elements()
+
+    assert lines == []
+    assert "Fenster-Elemente nicht lesbar" in caplog.text
+
+
 def test_wait_for_free_line_returns_at_once_when_idle() -> None:
     pauses: list[float] = []
 
