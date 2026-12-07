@@ -40,6 +40,12 @@ DIAL_FIELD_ID = "DialNumberTextBox"
 CALL_BUTTON_ID = "CallButton"
 
 # Elemente (AutomationId oder Name), die ein laufendes Gespräch anzeigen.
+#
+# Die erste Gruppe sind allgemeine Auflegen-Merkmale. Die zweite Gruppe stammt
+# aus einem Fenster-Dump mitten in einem Telefonat (Enterprise Telephony,
+# 7.12.2026): Es sind die Bedienelemente, die nur im Gespräch erscheinen -
+# Auflegen (``EndCall``) hiess dort zwar so, die übrigen halten die Erkennung
+# aber auch dann am Laufen, wenn sich diese eine ID mit einem Update ändert.
 CALL_ACTIVE_PATTERNS = (
     "hangup",
     "hang_up",
@@ -54,6 +60,19 @@ CALL_ACTIVE_PATTERNS = (
     "call in progress",
     "im gespräch",
     "gespräch beenden",
+    # Nur im Gespräch vorhanden (aus dem Dump während eines Telefonats):
+    # Gesprächsstatus, Gesprächsqualität, Halten, Weiterleiten, DTMF-Tasten,
+    # Mikrofonpegel, angezeigte Gegenstelle und die Push-to-talk-Leiste.
+    "convostatustb",
+    "callqualityindicator",
+    "holdbutton",
+    "begintransferbutton",
+    "uimoreoptions",
+    "dtmfdrawerbtn",
+    "inputspeakerlevel",
+    "addrtodisplay",
+    "pttcallpanel",
+    "endpttbutton",
 )
 
 # So lange wird höchstens auf das Ende eines laufenden Telefonats gewartet.
