@@ -671,7 +671,8 @@ class AutoPikettApp:
 
             self._post(
                 "status",
-                f"Wähle Pikett {label} … ({core.HITS_PER_TRIGGER} Anrufe)",
+                f"Wähle Pikett {label} … ({core.HITS_PER_TRIGGER} Anrufe, wartet "
+                "ggf. auf ein laufendes Telefonat)",
             )
 
             ok = dialer.switch_pikett(action, on_number, off_number, log=logger)

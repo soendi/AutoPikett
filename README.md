@@ -32,6 +32,13 @@ drücken - per `pywinauto`.
   sind im Export gar nicht enthalten
 - jede Umschaltung wird dreimal gewählt (wählen, 10 s warten, wählen,
   10 s warten, wählen), damit das Pikett sicher umgeschaltet ist
+- läuft im Swisscom-Fenster bereits ein Telefonat, wartet die App auf dessen
+  Ende und wählt erst dann (höchstens 30 Minuten, danach wird trotzdem gewählt,
+  damit das Pikett nicht ausfällt). Die Erkennung ist eine Heuristik: Findet sie
+  kein Merkmal, wird ganz normal gewählt; ist das Fenster nicht lesbar, ebenfalls.
+  Beim ersten Wählen protokolliert sie AutomationId und Name aller
+  Fensterelemente im Log, damit sich die Muster in `CALL_ACTIVE_PATTERNS`
+  (`autopikett/dialer.py`) nachtragen lassen
 - Status-Tabelle im Fenster: ein Eintrag pro Auftrag mit Zeit, Auftrag,
   gewählter Nummer, Auslöser und Ergebnis (erfolgreich / fehlgeschlagen),
   inklusive Schaltfläche "Verlauf leeren"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from dataclasses import dataclass
 
 from autopikett.core import (
     ACTION_LABELS,
@@ -20,11 +21,49 @@ from autopikett.core import (
     WAIT_BETWEEN_TRIES_S,
 )
 
-__all__ = ["DialError", "dial_number", "switch_pikett", "to_dial_number"]
+__all__ = [
+    "CallState",
+    "DialError",
+    "dial_number",
+    "element_summary",
+    "find_active_call",
+    "inspect_call_state",
+    "switch_pikett",
+    "to_dial_number",
+    "wait_for_free_line",
+]
 
 WINDOW_TITLE = "Enterprise Telephony"
 DIAL_FIELD_ID = "DialNumberTextBox"
 CALL_BUTTON_ID = "CallButton"
+
+# Elemente (AutomationId oder Name), die ein laufendes Gespräch anzeigen.
+CALL_ACTIVE_PATTERNS = (
+    "hangup",
+    "hang_up",
+    "hang-up",
+    "endcall",
+    "end_call",
+    "end-call",
+    "disconnect",
+    "auflegen",
+    "callinprogress",
+    "call_in_progress",
+    "call in progress",
+    "im gespräch",
+    "gespräch beenden",
+)
+
+# So lange wird höchstens auf das Ende eines laufenden Telefonats gewartet.
+MAX_WAIT_FOR_CALL_S = 30 * 60
+CALL_POLL_INTERVAL_S = 5.0
+
+# So viele Elemente landen im Diagnose-Log (einmal pro Programmlauf).
+ELEMENT_DUMP_LIMIT = 60
+
+# Die Elementliste wird einmal pro Programmlauf protokolliert, damit das Log
+# nicht bei jedem Anruf wächst - aber beim ersten Mal vollständig da ist.
+_element_dump_done = False
 
 logger = logging.getLogger("autopikett.dialer")
 
@@ -76,8 +115,154 @@ def to_dial_number(number: str) -> str:
     return digits
 
 
+@dataclass(frozen=True)
+class CallState:
+    """Ergebnis der Gesprächsprüfung - nie eine Ausnahme nach aussen."""
+
+    active: bool = False
+    indicator: str = ""
+    elements: int = 0
+    error: str = ""
+
+
+def element_summary(window, limit: int = ELEMENT_DUMP_LIMIT) -> list[str]:
+    """AutomationId und Name der Fenster-Elemente als Logzeilen."""
+    try:
+        elements = list(window.descendants())
+    except Exception as error:  # noqa: BLE001 - Diagnose darf nie stören
+        return [f"(Elemente nicht lesbar: {error})"]
+
+    lines: list[str] = []
+    for element in elements[:limit]:
+        try:
+            info = element.element_info
+            lines.append(
+                f"AutomationId={info.automation_id!r} Name={info.name!r}"
+            )
+        except Exception:  # noqa: BLE001 - einzelne Elemente dürfen fehlen
+            lines.append("(Element ohne lesbare Info)")
+
+    if len(elements) > limit:
+        lines.append(f"… {len(elements) - limit} weitere Elemente")
+    return lines
+
+
+def inspect_call_state(window) -> CallState:
+    """Prüft das Fenster auf ein laufendes Gespräch.
+
+    Kennt die Erkennung kein Merkmal, gilt die Leitung als frei: die App
+    wählt dann ganz normal, statt zu blockieren.
+    """
+    try:
+        elements = list(window.descendants())
+    except Exception as error:  # noqa: BLE001 - Fenster kann sich jederzeit ändern
+        return CallState(error=str(error))
+
+    for element in elements:
+        try:
+            info = element.element_info
+            automation_id = str(info.automation_id or "").casefold()
+            name = str(info.name or "").casefold()
+        except Exception:  # noqa: BLE001 - einzelne Elemente dürfen fehlen
+            continue
+
+        for pattern in CALL_ACTIVE_PATTERNS:
+            if pattern in automation_id or pattern in name:
+                return CallState(
+                    active=True,
+                    indicator=automation_id or name,
+                    elements=len(elements),
+                )
+    return CallState(elements=len(elements))
+
+
+def find_active_call(window) -> str | None:
+    """Kennung des Elements, das ein laufendes Gespräch anzeigt (sonst None)."""
+    state = inspect_call_state(window)
+    return state.indicator if state.active else None
+
+
+def _log_idle(window, state: CallState, log: logging.Logger) -> None:
+    """Beim ersten ruhigen Wählen die Fenster-Elemente ins Log schreiben."""
+    global _element_dump_done
+
+    if _element_dump_done:
+        log.debug(
+            "Gesprächserkennung: kein laufendes Telefonat (%d Elemente geprüft).",
+            state.elements,
+        )
+        return
+
+    _element_dump_done = True
+    log.info(
+        "Gesprächserkennung: kein laufendes Telefonat erkannt (%d Elemente "
+        "geprüft) - es wird normal gewählt.",
+        state.elements,
+    )
+    log.info(
+        "Elemente im Fenster (unbekannte Gesprächsanzeige in "
+        "CALL_ACTIVE_PATTERNS nachtragen):"
+    )
+    for line in element_summary(window):
+        log.info("  %s", line)
+
+
+def wait_for_free_line(
+    window,
+    *,
+    timeout_s: float = MAX_WAIT_FOR_CALL_S,
+    poll_s: float = CALL_POLL_INTERVAL_S,
+    sleep=time.sleep,
+    log: logging.Logger = logger,
+) -> bool:
+    """Wartet, bis ein laufendes Telefonat beendet ist.
+
+    Die Funktion bricht nie ab: Ist die Prüfung nicht möglich, gilt die Leitung
+    als frei und es wird gewählt.
+
+    Returns:
+        True, wenn gewählt werden darf; False, wenn das Zeitlimit erreicht wurde
+        (auch dann wird gewählt, aber mit Warnung im Log).
+    """
+    state = inspect_call_state(window)
+    if state.error:
+        log.warning(
+            "Gesprächsprüfung nicht möglich (%s) - es wird normal gewählt.",
+            state.error,
+        )
+        return True
+    if not state.active:
+        _log_idle(window, state, log)
+        return True
+
+    log.info("Laufendes Telefonat erkannt (%s) - warte auf das Ende …", state.indicator)
+    waited = 0.0
+    while waited < timeout_s:
+        sleep(poll_s)
+        waited += poll_s
+
+        state = inspect_call_state(window)
+        if state.error:
+            log.warning(
+                "Gesprächsprüfung nicht mehr möglich (%s) - es wird normal gewählt.",
+                state.error,
+            )
+            return True
+        if not state.active:
+            log.info("Telefonat beendet - wähle jetzt.")
+            return True
+
+    log.warning(
+        "Telefonat läuft nach %.0f Minuten noch - wähle trotzdem.", timeout_s / 60
+    )
+    return False
+
+
 def dial_number(number: str, window_title: str = WINDOW_TITLE) -> str:
-    """Wählt ``number`` im Swisscom-Fenster und drückt die Anruf-Taste."""
+    """Wählt ``number`` im Swisscom-Fenster und drückt die Anruf-Taste.
+
+    Läuft bereits ein Telefonat, wird zuerst dessen Ende abgewartet.
+    """
     # pywinauto gibt es nur unter Windows; Import erst beim Wählen.
     from pywinauto import Desktop
 
@@ -88,6 +273,13 @@ def dial_number(number: str, window_title: str = WINDOW_TITLE) -> str:
     window = Desktop(backend="uia").window(title_re=f".*{re.escape(window_title)}.*")
     if not window.exists(timeout=2):
         raise DialError(f'Fenster "{window_title}" nicht gefunden.')
+
+    # Ein laufendes Gespräch nicht unterbrechen. Die Prüfung darf das Wählen
+    # auf keinen Fall verhindern.
+    try:
+        wait_for_free_line(window)
+    except Exception:  # noqa: BLE001 - im Zweifel wird gewählt
+        logger.exception("Warten auf ein freies Telefon fehlgeschlagen - wähle normal.")
 
     dial_field = None
     call_button = None

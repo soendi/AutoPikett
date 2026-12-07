@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 
 import pytest
@@ -268,6 +269,140 @@ def test_type_keys_keeps_control_characters_literal() -> None:
     assert dialer._for_type_keys("#21") == "#21"
 
 
+class _FakeInfo:
+    def __init__(self, automation_id: str = "", name: str = "") -> None:
+        self.automation_id = automation_id
+        self.name = name
+
+
+class _FakeElement:
+    def __init__(self, automation_id: str = "", name: str = "") -> None:
+        self.element_info = _FakeInfo(automation_id, name)
+
+
+class _FakeWindow:
+    def __init__(self, elements: list[_FakeElement]) -> None:
+        self.elements = list(elements)
+
+    def descendants(self) -> list[_FakeElement]:
+        return list(self.elements)
+
+
+def test_find_active_call_detects_a_running_call() -> None:
+    window = _FakeWindow(
+        [
+            _FakeElement("DialNumberTextBox"),
+            _FakeElement("HangUpButton", "Auflegen"),
+        ]
+    )
+
+    assert dialer.find_active_call(window) == "hangupbutton"
+
+
+def test_find_active_call_ignores_the_idle_window() -> None:
+    window = _FakeWindow(
+        [_FakeElement("DialNumberTextBox"), _FakeElement("CallButton", "Call")]
+    )
+
+    assert dialer.find_active_call(window) is None
+
+
+def test_wait_for_free_line_waits_until_the_call_ends() -> None:
+    hangup = _FakeElement("HangUpButton")
+    window = _FakeWindow([_FakeElement("DialNumberTextBox"), hangup])
+    pauses: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        window.elements = [element for element in window.elements if element is not hangup]
+
+    assert dialer.wait_for_free_line(window, sleep=sleep) is True
+    assert pauses == [5.0]
+
+
+def test_wait_for_free_line_gives_up_after_the_timeout() -> None:
+    window = _FakeWindow([_FakeElement("HangUpButton")])
+
+    assert (
+        dialer.wait_for_free_line(
+            window, timeout_s=12.0, poll_s=5.0, sleep=lambda _: None
+        )
+        is False
+    )
+
+
+class _BrokenWindow:
+    def descendants(self) -> list[_FakeElement]:
+        raise RuntimeError("Fenster weg")
+
+
+def test_inspect_call_state_reports_unreadable_window() -> None:
+    state = dialer.inspect_call_state(_BrokenWindow())
+
+    assert state.active is False
+    assert "Fenster weg" in state.error
+
+
+def test_wait_for_free_line_dials_normally_when_inspection_fails() -> None:
+    pauses: list[float] = []
+
+    assert dialer.wait_for_free_line(_BrokenWindow(), sleep=pauses.append) is True
+    assert pauses == []
+
+
+def test_element_summary_lists_ids_and_names() -> None:
+    lines = dialer.element_summary(
+        _FakeWindow(
+            [_FakeElement("DialNumberTextBox"), _FakeElement("CallButton", "Call")]
+        )
+    )
+
+    assert lines[0] == "AutomationId='DialNumberTextBox' Name=''"
+    assert lines[1] == "AutomationId='CallButton' Name='Call'"
+
+
+def test_element_summary_limits_the_output() -> None:
+    window = _FakeWindow([_FakeElement(f"Element{i}") for i in range(5)])
+
+    lines = dialer.element_summary(window, limit=2)
+
+    assert len(lines) == 3
+    assert lines[-1] == "… 3 weitere Elemente"
+
+
+def test_first_idle_dial_logs_the_window_elements(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(dialer, "_element_dump_done", False)
+    window = _FakeWindow(
+        [_FakeElement("DialNumberTextBox"), _FakeElement("CallButton", "Call")]
+    )
+
+    with caplog.at_level(logging.INFO, logger="autopikett.dialer"):
+        assert dialer.wait_for_free_line(window, sleep=lambda _: None) is True
+
+    assert "kein laufendes Telefonat erkannt" in caplog.text
+    assert "CALL_ACTIVE_PATTERNS" in caplog.text
+    assert "DialNumberTextBox" in caplog.text
+    assert "CallButton" in caplog.text
+
+    # Beim zweiten Wählen wird nicht nochmals die ganze Liste geschrieben.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="autopikett.dialer"):
+        dialer.wait_for_free_line(window, sleep=lambda _: None)
+    assert "AutomationId=" not in caplog.text
+
+
+def test_wait_for_free_line_returns_at_once_when_idle() -> None:
+    pauses: list[float] = []
+
+    assert (
+        dialer.wait_for_free_line(
+            _FakeWindow([_FakeElement("DialNumberTextBox")]), sleep=pauses.append
+        )
+        is True
+    )
+    assert pauses == []
+
+
 def test_switch_pikett_dials_three_times_with_ten_second_pauses() -> None:
     numbers: list[str] = []
     pauses: list[float] = []
@@ -386,25 +521,28 @@ def test_history_skips_invalid_entries(tmp_path) -> None:
         ),
         encoding="utf-8",
     )
-    entries = core.load_history(target)
+    # Bezugszeit fixieren, damit die 14-Tage-Regel den Test nicht kippt.
+    entries = core.load_history(target, now=datetime(2026, 11, 9, 13, 0))
     assert len(entries) == 1
     assert entries[0].ok is True
 
 
 def test_clear_history_removes_entries(tmp_path) -> None:
     target = tmp_path / "history.json"
+    now = datetime(2026, 11, 9, 13, 0)
     core.record_history(
         core.HistoryEntry("2026-11-09T08:00:00", core.ACTION_ON, "1", "Zeitplan", True),
         target,
+        now=now,
     )
-    assert core.load_history(target) != []
+    assert core.load_history(target, now=now) != []
 
     core.clear_history(target)
-    assert core.load_history(target) == []
+    assert core.load_history(target, now=now) == []
 
     # Mehrfaches Leeren darf nicht scheitern.
     core.clear_history(target)
-    assert core.load_history(target) == []
+    assert core.load_history(target, now=now) == []
 
 
 def _history_entry(number: str, timestamp: str) -> dict[str, object]:
