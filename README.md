@@ -39,10 +39,6 @@ drücken - per `pywinauto`.
   Beim ersten Wählen protokolliert sie AutomationId und Name aller
   Fenster-Elemente im Log, damit sich die Muster in `CALL_ACTIVE_PATTERNS`
   (`autopikett/dialer.py`) nachtragen lassen.
-- im Systray-Menü schreibt **Fenster-Elemente ins Log schreiben** den
-  aktuellen Fensterinhalt jederzeit ins Log - auch mitten in einem Telefonat.
-  So lassen sich die Elemente der Gesprächsanzeige erfassen, die beim ersten
-  Wählen ohne Gespräch noch fehlen
 - Status-Tabelle im Fenster: ein Eintrag pro Auftrag mit Zeit, Auftrag,
   gewählter Nummer, Auslöser und Ergebnis (erfolgreich / fehlgeschlagen),
   inklusive Schaltfläche "Verlauf leeren"
