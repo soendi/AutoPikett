@@ -292,11 +292,11 @@ def test_find_active_call_detects_a_running_call() -> None:
     window = _FakeWindow(
         [
             _FakeElement("DialNumberTextBox"),
-            _FakeElement("HangUpButton", "Auflegen"),
+            _FakeElement("EndCall", "Auflegen"),
         ]
     )
 
-    assert dialer.find_active_call(window) == "hangupbutton"
+    assert dialer.find_active_call(window) == "endcall"
 
 
 def test_find_active_call_ignores_the_idle_window() -> None:
@@ -307,32 +307,14 @@ def test_find_active_call_ignores_the_idle_window() -> None:
     assert dialer.find_active_call(window) is None
 
 
-def test_find_active_call_recognises_the_elements_of_a_real_call() -> None:
-    # Aus dem Fenster-Dump während eines Telefonats, ohne das Auflegen-Element:
-    # Die Gesprächs-Bedienelemente allein müssen das Gespräch anzeigen.
-    idle = [_FakeElement("DialNumberTextBox"), _FakeElement("CallButton")]
-
-    for element in (
-        "ConvoStatusTB",
-        "CallQualityIndicator",
-        "HoldButton",
-        "BeginTransferButton",
-        "UIMoreOptions",
-        "DTMFDrawerBtn",
-        "InputSpeakerLevel",
-        "AddrToDisplay",
-        "PttCallPanel",
-        "EndPttButton",
-    ):
-        window = _FakeWindow([*idle, _FakeElement(element)])
-        assert dialer.find_active_call(window) is not None, element
-
-
-def test_find_active_call_ignores_an_idle_window_with_its_own_controls() -> None:
+def test_find_active_call_ignores_everything_but_endcall() -> None:
+    # Nur EndCall zeigt ein laufendes Gespräch an - weder andere Auflegen-Merkmale
+    # noch die übrigen In-Call-Bedienelemente aus dem Fenster-Dump.
     window = _FakeWindow(
         [
             _FakeElement("DialNumberTextBox"),
             _FakeElement("CallButton"),
+            _FakeElement("HangUpButton", "Auflegen"),
             _FakeElement("Main.TextBox.DialField"),
             _FakeElement("SpeakerEnabled"),
             _FakeElement("SpeakerVolume"),
@@ -341,6 +323,16 @@ def test_find_active_call_ignores_an_idle_window_with_its_own_controls() -> None
             _FakeElement("HistoryItemsList"),
             _FakeElement("SelfBox", "0788515052"),
             _FakeElement("FooterModule"),
+            _FakeElement("ConvoStatusTB"),
+            _FakeElement("CallQualityIndicator"),
+            _FakeElement("HoldButton"),
+            _FakeElement("BeginTransferButton"),
+            _FakeElement("UIMoreOptions"),
+            _FakeElement("DTMFDrawerBtn"),
+            _FakeElement("InputSpeakerLevel"),
+            _FakeElement("AddrToDisplay"),
+            _FakeElement("PttCallPanel"),
+            _FakeElement("EndPttButton"),
         ]
     )
 
@@ -348,7 +340,7 @@ def test_find_active_call_ignores_an_idle_window_with_its_own_controls() -> None
 
 
 def test_wait_for_free_line_waits_until_the_call_ends() -> None:
-    hangup = _FakeElement("HangUpButton")
+    hangup = _FakeElement("EndCall")
     window = _FakeWindow([_FakeElement("DialNumberTextBox"), hangup])
     pauses: list[float] = []
 
@@ -361,7 +353,7 @@ def test_wait_for_free_line_waits_until_the_call_ends() -> None:
 
 
 def test_wait_for_free_line_gives_up_after_the_timeout() -> None:
-    window = _FakeWindow([_FakeElement("HangUpButton")])
+    window = _FakeWindow([_FakeElement("EndCall")])
 
     assert (
         dialer.wait_for_free_line(
