@@ -170,16 +170,6 @@ def find_active_call(window) -> str | None:
     return state.indicator if state.active else None
 
 
-def _find_window(window_title: str = WINDOW_TITLE):
-    """Das Swisscom-Fenster holen (pywinauto wird erst hier importiert)."""
-    from pywinauto import Desktop
-
-    window = Desktop(backend="uia").window(title_re=f".*{re.escape(window_title)}.*")
-    if not window.exists(timeout=2):
-        raise DialError(f'Fenster "{window_title}" nicht gefunden.')
-    return window
-
-
 def _log_idle(window, state: CallState, log: logging.Logger) -> None:
     """Beim ersten ruhigen Wählen die Fenster-Elemente ins Log schreiben."""
     global _element_dump_done
@@ -261,12 +251,16 @@ def dial_number(number: str, window_title: str = WINDOW_TITLE) -> str:
 
     Läuft bereits ein Telefonat, wird zuerst dessen Ende abgewartet.
     """
+    # pywinauto gibt es nur unter Windows; Import erst beim Wählen.
+    from pywinauto import Desktop
+
     dialed_number = to_dial_number(number)
     if not dialed_number:
         raise DialError(f"Keine gültige Nummer: {number!r}")
 
-    # pywinauto gibt es nur unter Windows; Import erst beim Wählen.
-    window = _find_window(window_title)
+    window = Desktop(backend="uia").window(title_re=f".*{re.escape(window_title)}.*")
+    if not window.exists(timeout=2):
+        raise DialError(f'Fenster "{window_title}" nicht gefunden.')
 
     # Ein laufendes Gespräch nicht unterbrechen. Die Prüfung darf das Wählen
     # auf keinen Fall verhindern.
